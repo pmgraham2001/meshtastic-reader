@@ -1,0 +1,18 @@
+[Unit]
+Description=Meshtastic node watcher
+After=meshtastic-logger.service
+
+[Service]
+User=meshlog
+EnvironmentFile=/etc/meshtastic-logger.conf
+LogsDirectory=meshtastic
+ExecStart=/usr/bin/python3 /usr/local/lib/meshtastic/watch_log.py /var/log/meshtastic
+Restart=always
+RestartSec=30
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+
+[Install]
+WantedBy=multi-user.target

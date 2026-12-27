@@ -1,0 +1,7 @@
+[Unit]
+Description=Compress Meshtastic logs older than a week
+
+[Service]
+Type=oneshot
+User=meshlog
+ExecStart=/usr/bin/find /var/log/meshtastic -name "meshtastic-*.log" -mtime +7 -exec gzip {} +

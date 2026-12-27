@@ -1,0 +1,9 @@
+[Unit]
+Description=Compress old Meshtastic logs daily
+
+[Timer]
+OnCalendar=*-*-* 03:00
+Persistent=true
+
+[Install]
+WantedBy=timers.target

@@ -48,6 +48,8 @@ This adds to `logs/meshtastic-2026-12-27.log`, and starts a new file at midnight
 local time. Lost connections are recorded too. If a log cannot be written, for
 example because the disk is full, the program stops with an error.
 
+To run it all the time on a Raspberry Pi, see [pi/README.md](pi/README.md).
+
 ## What can be read
 
 - Channels using the default key (`AQ==`) are decrypted automatically.
@@ -65,3 +67,4 @@ appears as `OTHER` with its port number.
 - `src/decode.rs`: packets to readable types
 - `src/crypto.rs`: channel keys and AES-CTR
 - `src/proto.rs`: the parts of the Meshtastic protobuf schema in use
+- `pi/`: Raspberry Pi logging server: installer, services and node watcher

@@ -1,0 +1,24 @@
+[Unit]
+Description=Meshtastic logger
+Wants=network-online.target
+After=network-online.target time-sync.target
+# Keep retrying however long the network or broker is away.
+StartLimitIntervalSec=0
+
+[Service]
+User=meshlog
+EnvironmentFile=/etc/meshtastic-logger.conf
+LogsDirectory=meshtastic
+ExecStart=/usr/local/bin/meshtastic-reader --topic ${TOPIC} --raw --log-dir /var/log/meshtastic
+# Messages are in the log files already; the journal gets only connection
+# messages and errors.
+StandardOutput=null
+Restart=always
+RestartSec=30
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+
+[Install]
+WantedBy=multi-user.target
