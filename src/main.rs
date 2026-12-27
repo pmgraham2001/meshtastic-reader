@@ -1,19 +1,22 @@
 mod crypto;
+mod daily_log;
 mod decode;
 mod proto;
 
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::io::{self, Write};
+use std::path::PathBuf;
 use std::thread;
 use std::time::Duration;
 
 use anyhow::{Context, Result, bail};
-use chrono::Local;
+use chrono::{DateTime, Local};
 use clap::Parser;
 use rumqttc::{Client, ConnectionError, Event, MqttOptions, Packet as Mqtt, QoS, Transport};
 
 use crypto::ChannelKey;
+use daily_log::DailyLog;
 use decode::{BROADCAST, Kind, Packet, decode, node_id};
 
 /// Read, decrypt and print Meshtastic traffic from an MQTT broker.
@@ -63,6 +66,14 @@ struct Args {
     /// Also show old messages the broker stored and replays on connecting
     #[arg(long)]
     retained: bool,
+    /// Also print messages that are not Meshtastic packets, such as plain
+    /// text or JSON. --type and --node do not apply to them.
+    #[arg(long)]
+    raw: bool,
+    /// Also append everything printed, with the date, to one file per day in
+    /// this directory. Connection messages are included, to explain any gaps.
+    #[arg(long, value_name = "DIR", conflicts_with = "json")]
+    log_dir: Option<PathBuf>,
     /// Exit after printing this many packets
     #[arg(long, value_parser = clap::value_parser!(u64).range(1..))]
     count: Option<u64>,
@@ -116,7 +127,7 @@ fn printable(s: &str) -> String {
     s.chars().map(|c| if c.is_control() { ' ' } else { c }).collect()
 }
 
-fn format_line(p: &Packet, names: &HashMap<u32, String>) -> String {
+fn format_line(p: &Packet, names: &HashMap<u32, String>, now: DateTime<Local>) -> String {
     let name = |n: u32| match names.get(&n) {
         _ if n == BROADCAST => "all".to_owned(),
         Some(name) => format!("{name} ({})", node_id(n)),
@@ -124,7 +135,7 @@ fn format_line(p: &Packet, names: &HashMap<u32, String>) -> String {
     };
     let mut line = format!(
         "{} {:<12} [{}] {} -> {}: {}",
-        Local::now().format("%H:%M:%S"),
+        now.format("%H:%M:%S"),
         p.payload.kind(),
         p.channel,
         name(p.from),
@@ -140,6 +151,34 @@ fn format_line(p: &Packet, names: &HashMap<u32, String>) -> String {
     printable(&line)
 }
 
+/// Formats a message that is not a mesh packet: as text if it is valid UTF-8,
+/// otherwise as hex.
+fn format_raw(topic: &str, payload: &[u8], retained: bool, json: bool, now: DateTime<Local>) -> String {
+    let (encoding, body) = match std::str::from_utf8(payload) {
+        Ok(text) => ("text", text.to_owned()),
+        Err(_) => ("hex", payload.iter().map(|b| format!("{b:02x}")).collect()),
+    };
+    if json {
+        return serde_json::json!({
+            "type": "raw", "topic": topic, "retained": retained, "encoding": encoding, "payload": body,
+        })
+        .to_string();
+    }
+    let stored = if retained { "  (stored)" } else { "" };
+    let kind = if encoding == "hex" { "RAW HEX" } else { "RAW" };
+    printable(&format!("{} {kind:<12} [{topic}] {body}{stored}", now.format("%H:%M:%S")))
+}
+
+/// Reports on the connection: to stderr, and to the log if there is one.
+fn status(log: &mut Option<DailyLog>, message: &str) -> Result<()> {
+    eprintln!("{message}");
+    let now = Local::now();
+    match log {
+        Some(log) => log.write(now, &printable(&format!("{} {message}", now.format("%H:%M:%S")))),
+        None => Ok(()),
+    }
+}
+
 fn main() -> Result<()> {
     let mut args = Args::parse();
     args.key.push(ChannelKey::default_key());
@@ -148,6 +187,8 @@ fn main() -> Result<()> {
     } else {
         args.topic.clone()
     };
+
+    let mut log = args.log_dir.as_deref().map(DailyLog::new).transpose()?;
 
     let port = args.port.unwrap_or(if args.tls { 8883 } else { 1883 });
     // Brokers drop the older of two clients with the same ID, so make it unique.
@@ -166,7 +207,7 @@ fn main() -> Result<()> {
     let mut seen = Seen::default();
     let mut printed = 0;
 
-    eprintln!("Connecting to {}:{port} ...", args.host);
+    status(&mut log, &format!("Connecting to {}:{port} ...", args.host))?;
     for event in connection.iter() {
         let message = match event {
             Ok(Event::Incoming(Mqtt::ConnAck(_))) => {
@@ -174,7 +215,7 @@ fn main() -> Result<()> {
                 for topic in &topics {
                     client.try_subscribe(topic, QoS::AtMostOnce).context("could not subscribe")?;
                 }
-                eprintln!("Connected. Reading {}", topics.join(", "));
+                status(&mut log, &format!("Connected. Reading {}", topics.join(", ")))?;
                 continue;
             }
             Ok(Event::Incoming(Mqtt::SubAck(ack))) => {
@@ -187,38 +228,46 @@ fn main() -> Result<()> {
             Ok(_) => continue,
             Err(ConnectionError::ConnectionRefused(code)) => bail!("the broker refused the connection: {code:?}"),
             Err(e) => {
-                eprintln!("Connection lost: {e}. Retrying in 5s ...");
+                status(&mut log, &format!("Connection lost: {e}. Retrying in 5s ..."))?;
                 thread::sleep(Duration::from_secs(5));
                 continue;
             }
         };
 
-        // Gateways may also publish JSON copies and status messages. Only
-        // the protobuf topics (e = packets, map = map reports) are read.
-        if !message.topic.contains("/2/e/") && !message.topic.contains("/2/map/") {
-            continue;
-        }
-        let Ok(mut packet) = decode(&message.payload, &args.key) else { continue };
-        if let Some(name) = packet.payload.announced_name() {
-            names.insert(packet.from, name.to_owned());
-        }
-        // Stored messages can be months old. They are useful for learning node
-        // names, but would look like live traffic if shown unasked.
-        packet.retained = message.retain;
-        packet.topic = message.topic;
-        if packet.retained && !args.retained {
-            continue;
-        }
-        if !args.duplicates && !seen.insert(identity(&packet)?) {
-            continue;
-        }
-        if !args.kinds.is_empty() && !args.kinds.contains(&packet.payload.kind())
-            || !args.node.is_empty() && !args.node.contains(&packet.from)
-        {
-            continue;
-        }
+        let now = Local::now();
 
-        let line = if args.json { serde_json::to_string(&packet)? } else { format_line(&packet, &names) };
+        // Stored messages can be months old and would look like live traffic,
+        // so they are only shown on request.
+        let hidden = message.retain && !args.retained;
+
+        // Only the protobuf topics (e = packets, map = map reports) hold mesh
+        // packets. Gateways may also publish JSON copies and status messages.
+        let is_mesh = message.topic.contains("/2/e/") || message.topic.contains("/2/map/");
+        let decoded = if is_mesh { decode(&message.payload, &args.key).ok() } else { None };
+
+        let line = if let Some(mut packet) = decoded {
+            // Learn names even from packets that are not shown.
+            if let Some(name) = packet.payload.announced_name() {
+                names.insert(packet.from, name.to_owned());
+            }
+            packet.retained = message.retain;
+            packet.topic = message.topic;
+            if hidden
+                || !args.duplicates && !seen.insert(identity(&packet)?)
+                || !args.kinds.is_empty() && !args.kinds.contains(&packet.payload.kind())
+                || !args.node.is_empty() && !args.node.contains(&packet.from)
+            {
+                continue;
+            }
+            if args.json { serde_json::to_string(&packet)? } else { format_line(&packet, &names, now) }
+        } else if args.raw && !hidden {
+            format_raw(&message.topic, &message.payload, message.retain, args.json, now)
+        } else {
+            continue;
+        };
+        if let Some(log) = &mut log {
+            log.write(now, &line)?;
+        }
         match writeln!(stdout, "{line}") {
             // The reader went away, e.g. `| head`.
             Err(e) if e.kind() == io::ErrorKind::BrokenPipe => return Ok(()),
@@ -274,6 +323,16 @@ mod tests {
         assert_eq!(key(0, "a"), key(0, "a"));
         assert_ne!(key(0, "a"), key(0, "b"));
         assert_eq!(key(7, "a"), key(7, "b"));
+    }
+
+    #[test]
+    fn raw_messages() {
+        let now = Local::now();
+        let line = format_raw("a/b", b"temp=21\x1b[2J", false, false, now);
+        assert!(line.ends_with("RAW          [a/b] temp=21 [2J"), "{line}");
+        assert!(format_raw("a/b", &[0xff, 0x01], true, false, now).ends_with("[a/b] ff01  (stored)"));
+        let json: serde_json::Value = serde_json::from_str(&format_raw("a/b", b"{}", false, true, now)).unwrap();
+        assert_eq!((&json["encoding"], &json["payload"]), (&"text".into(), &"{}".into()));
     }
 
     #[test]

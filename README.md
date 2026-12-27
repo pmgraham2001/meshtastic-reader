@@ -26,6 +26,8 @@ cargo run --release -- --region EU_868 --type text,position
 | `--node '!a1b2c3d4'` | Show only packets sent by this node; repeatable |
 | `--key 'Home:BASE64KEY'` | Key for a private channel; repeatable |
 | `--json` | One JSON object per line, including the MQTT topic |
+| `--raw` | Also print messages that are not Meshtastic packets, such as text or JSON |
+| `--log-dir logs` | Also save the output, with dates, to one file per day in `logs`; not with `--json` |
 | `--retained` | Include old messages the broker has stored |
 | `--duplicates` | Include repeats uploaded by several gateways |
 | `--count 10` | Exit after 10 packets |
@@ -35,6 +37,16 @@ For a broker of your own, set `MQTT_USERNAME` and `MQTT_PASSWORD` in the
 environment, which keeps the password out of your shell history.
 
 `cargo run --release -- --help` lists everything.
+
+## Logging
+
+```bash
+cargo run --release -- --region EU_868 --raw --log-dir logs
+```
+
+This adds to `logs/meshtastic-2026-12-27.log`, and starts a new file at midnight,
+local time. Lost connections are recorded too. If a log cannot be written, for
+example because the disk is full, the program stops with an error.
 
 ## What can be read
 
@@ -49,6 +61,7 @@ appears as `OTHER` with its port number.
 ## Code
 
 - `src/main.rs`: options, MQTT connection, filtering, output
+- `src/daily_log.rs`: dated log files
 - `src/decode.rs`: packets to readable types
 - `src/crypto.rs`: channel keys and AES-CTR
 - `src/proto.rs`: the parts of the Meshtastic protobuf schema in use
