@@ -52,3 +52,7 @@ appears as `OTHER` with its port number.
 - `src/decode.rs`: packets to readable types
 - `src/crypto.rs`: channel keys and AES-CTR
 - `src/proto.rs`: the parts of the Meshtastic protobuf schema in use
+
+## License
+
+[MIT](LICENSE)

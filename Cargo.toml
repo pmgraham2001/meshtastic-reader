@@ -3,6 +3,7 @@ name = "meshtastic-reader"
 version = "0.1.0"
 edition = "2024"
 description = "Read, decrypt and print Meshtastic traffic from an MQTT broker"
+license = "MIT"
 
 [dependencies]
 aes = "0.9"
