@@ -68,3 +68,7 @@ appears as `OTHER` with its port number.
 - `src/crypto.rs`: channel keys and AES-CTR
 - `src/proto.rs`: the parts of the Meshtastic protobuf schema in use
 - `pi/`: Raspberry Pi logging server: installer, services and node watcher
+
+## License
+
+[MIT](LICENSE)
