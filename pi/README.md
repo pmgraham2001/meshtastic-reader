@@ -5,12 +5,9 @@ and reports when a node needs attention. For 64-bit Raspberry Pi OS.
 
 ## Install
 
-The repository is private, so sign in to GitHub on the Pi first:
-
 ```bash
-sudo apt update && sudo apt install -y git gh
-gh auth login
-gh repo clone pmgraham2001/meshtastic-reader
+sudo apt update && sudo apt install -y git
+git clone https://github.com/pmgraham2001/meshtastic-reader
 cd meshtastic-reader
 ./pi/install.sh
 ```
@@ -36,6 +33,28 @@ In Finder, choose Go > Connect to Server and enter
 Nothing is deleted automatically. Do not forward ports to the Pi from your
 router; the share is meant for the home network only.
 
+## Web page for other people (optional)
+
+A read-only page with each node's status, recent alerts and the daily logs. It
+leaves out positions and text messages, and needs a username and password.
+
+```bash
+./pi/install-web.sh
+```
+
+The page can then only be opened on the Pi itself. To put it on the internet with
+[Tailscale Funnel](https://tailscale.com/kb/1223/funnel), create an account, then:
+
+```bash
+curl -fsSL https://tailscale.com/install.sh | sh
+sudo tailscale up
+sudo tailscale funnel --bg 8080
+```
+
+It prints the address, which includes the Pi's name and is listed publicly, so
+the password is what protects the page. `sudo tailscale funnel reset` takes it
+off the internet. Run `install-web.sh` again to change the password.
+
 ## Settings
 
 `sudo nano /etc/meshtastic-logger.conf` sets the topic and, optionally, an
@@ -51,8 +70,8 @@ journalctl -u meshtastic-logger -u meshtastic-watcher -n 50
 ## Remove
 
 ```bash
-sudo systemctl disable --now meshtastic-logger meshtastic-watcher meshtastic-compress.timer
-sudo rm /etc/systemd/system/meshtastic-* /etc/samba/meshtastic.conf
+sudo systemctl disable --now meshtastic-logger meshtastic-watcher meshtastic-compress.timer meshtastic-web
+sudo rm /etc/systemd/system/meshtastic-* /etc/samba/meshtastic.conf /etc/meshtastic-web.auth
 sudo sed -i '\|/etc/samba/meshtastic.conf|d' /etc/samba/smb.conf
 sudo systemctl restart smbd
 ```

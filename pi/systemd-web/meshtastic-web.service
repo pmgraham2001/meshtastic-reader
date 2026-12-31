@@ -1,0 +1,20 @@
+[Unit]
+Description=Meshtastic web page
+After=meshtastic-logger.service
+
+[Service]
+# A throwaway user that can read the logs and nothing else of use.
+DynamicUser=yes
+LoadCredential=auth:/etc/meshtastic-web.auth
+ExecStart=/usr/bin/python3 /usr/local/lib/meshtastic/web.py serve /var/log/meshtastic ${CREDENTIALS_DIRECTORY}/auth 8080
+Restart=always
+RestartSec=30
+MemoryMax=300M
+ProtectHome=yes
+ProtectSystem=strict
+PrivateDevices=yes
+CapabilityBoundingSet=
+RestrictAddressFamilies=AF_INET AF_UNIX
+
+[Install]
+WantedBy=multi-user.target
