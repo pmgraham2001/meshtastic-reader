@@ -3,6 +3,8 @@
 
 Reports a node that is new, has restarted, has gone quiet, or has stopped
 sending temperature, and says when a quiet node or its temperature is back.
+Nodes without the diagnostics firmware are covered too, but are slower to be
+reported as quiet, and their restarts are only seen once "up" falls.
 Alerts are added to alerts.log in the log directory. If NTFY_URL is set, they
 are also sent there as phone notifications.
 """
@@ -18,20 +20,28 @@ from pathlib import Path
 POLL = 15  # seconds between looks at the log
 QUIET_WIFI = 5 * 60  # nodes on Wi-Fi send diagnostics every minute
 QUIET_RADIO = 35 * 60  # nodes reporting by radio send every 15 minutes
+QUIET_STANDARD = 75 * 60  # without diagnostics, a node may send only every 30 minutes
 NO_TEMPERATURE = 65 * 60  # temperature is sent every 30 minutes
 
 # "2026-12-27 15:44:43 TELEMETRY    [LongFast] Name (!3fd7d364) -> all: ..."
 SENDER = re.compile(r"^\S+ \S+ (\S+) +\[[^\]]*\] (?:(.*?) \()?(![0-9a-f]{8})\)? -> ")
 TEMPERATURE = re.compile(r"-?\d+\.\d°C")
+UPTIME = re.compile(r"\| up (\d+)h")
 
 
 class Node:
     def __init__(self, boot, now):
-        self.boot = boot
+        self.boot = boot  # None for a node that sends no diagnostics
         self.radio = False
+        self.hours = None
         self.name = ""
         self.heard, self.heard_at, self.quiet = now, "", False
         self.warm, self.warm_at, self.cold = None, "", False
+
+    def quiet_after(self):
+        if self.boot is None:
+            return QUIET_STANDARD
+        return QUIET_RADIO if self.radio else QUIET_WIFI
 
 
 class Watcher:
@@ -59,24 +69,35 @@ class Watcher:
         if node is None:
             node = self.nodes[node_id] = Node(boot, now)
             alerts.append(f"NEW NODE {node_id}, first heard {line[:19]}")
-        elif node.boot != boot:
+        elif node.boot not in (None, boot):
             alerts.append(
                 f"RESTARTED {self.label(node_id)}, seen {line[:19]}: "
                 f"reset reason {report.get('reset_reason')}, up {report.get('uptime')} s"
             )
-            node.boot = boot
+        node.boot = boot
         node.radio = report.get("transport") == "lora"
         return alerts + self.heard(node_id, line, now)
 
     def packet(self, line, now):
         match = SENDER.match(line)
-        if not match or match[3] not in self.nodes:
+        if not match:
             return []
         kind, name, node_id = match.groups()
-        node = self.nodes[node_id]
+        new = node_id not in self.nodes
+        node = self.nodes.setdefault(node_id, Node(None, now))
         node.name = name or node.name
         # On Wi-Fi only diagnostics count, as they are sent far more often.
-        alerts = self.heard(node_id, line, now) if node.radio else []
+        alerts = self.heard(node_id, line, now) if node.radio or node.boot is None else []
+        if new:
+            alerts.append(f"NEW NODE {self.label(node_id)}, first heard {line[:19]}")
+        uptime = UPTIME.search(line) if kind == "TELEMETRY" else None
+        if uptime:
+            hours = int(uptime[1])
+            # A message that arrives late can be an hour behind without a restart.
+            fell = node.hours is not None and hours < node.hours and (hours == 0 or hours < node.hours - 1)
+            if fell and node.boot is None:
+                alerts.append(f"RESTARTED {self.label(node_id)}, seen {line[:19]}: up {hours} h, was {node.hours} h")
+            node.hours = hours
         if kind == "TELEMETRY" and TEMPERATURE.search(line):
             if node.cold:
                 alerts.append(f"TEMPERATURE BACK {self.label(node_id)} at {line[:19]}")
@@ -93,11 +114,13 @@ class Watcher:
         """Finds what is overdue. Each problem is reported once until it ends."""
         alerts = []
         for node_id, node in self.nodes.items():
-            if not node.quiet and now - node.heard >= (QUIET_RADIO if node.radio else QUIET_WIFI):
+            if not node.quiet and now - node.heard >= node.quiet_after():
                 node.quiet = True
                 alerts.append(f"SILENT {self.label(node_id)}, last heard {node.heard_at}")
-            # A silent node has already been reported, so do not add to that.
-            if node.warm is not None and not node.cold and not node.quiet and now - node.warm >= NO_TEMPERATURE:
+            # Only if the node is still sending other things. Otherwise it is
+            # silent, which has been or soon will be reported.
+            sending = not node.quiet and now - node.heard < QUIET_RADIO
+            if node.warm is not None and not node.cold and sending and now - node.warm >= NO_TEMPERATURE:
                 node.cold = True
                 alerts.append(f"NO TEMPERATURE {self.label(node_id)}, last reading {node.warm_at}")
         return alerts
